@@ -1,40 +1,45 @@
 # -*- coding: utf-8 -*-
-# Тест прямого общения с Evolis Pebble (Chica) по документации A5013
-import usb.core
 import usb.util
-import sys
+import usb.core
+import libusb_package
 import time
 
-VID, PID = 0x0F43, 0x0100
+VID, PID = 0x0F49, 0x0100
 
-dev = usb.core.find(idVendor=VID, idProduct=PID)
+print("1. Поиск устройства...")
+dev = libusb_package.find(idVendor=VID, idProduct=PID)
 if dev is None:
-    sys.exit("Evolis Pebble не найден (VID=0F43, PID=0100)")
+    raise SystemExit("Evolis Pebble не найден (VID=0F49, PID=0100)")
+print("   найден: bus=%d addr=%d" % (dev.bus, dev.address))
 
-try:
-    dev.detach_kernel_driver(0)   # если что-то держит интерфейс — отпускаем
-except Exception:
-    pass
-
-dev.set_configuration()
+print("2. Открытие устройства...")
+dev.set_configuration()          # может зависнуть здесь — см. Ctrl+C
+print("   открыто, конфигурация установлена")
 
 cfg = dev.get_active_configuration()
-intf = cfg[(0, 0)]
+print("3. Интерфейсов в конфигурации:", cfg.bNumInterfaces)
 
-ep_out = usb.util.find_descriptor(
-    intf,
-    custom_match=lambda e:
-        usb.util.endpoint_direction(e.bEndpointAddress) == usb.util.ENDPOINT_OUT)
-ep_in = usb.util.find_descriptor(
-    intf,
-    custom_match=lambda e:
-        usb.util.endpoint_direction(e.bEndpointAddress) == usb.util.ENDPOINT_IN)
+ep_out = ep_in = None
+for i in range(cfg.bNumInterfaces):
+    intf = cfg[(i, 0)]
+    print("   интерфейс %d: class=%d, endpoints:" % (i, intf.bInterfaceClass),
+          [hex(e.bEndpointAddress) for e in intf])
+    if ep_out is None:
+        ep_out = usb.util.find_descriptor(
+            intf, custom_match=lambda e:
+                usb.util.endpoint_direction(e.bEndpointAddress) == usb.util.ENDPOINT_OUT)
+        ep_in = usb.util.find_descriptor(
+            intf, custom_match=lambda e:
+                usb.util.endpoint_direction(e.bEndpointAddress) == usb.util.ENDPOINT_IN)
 
-def send(cmd_name, quiet_s=0.3):
-    """ESC + команда + CR, затем читаем ответ в цикле до тишины."""
+if ep_out is None or ep_in is None:
+    raise SystemExit("Не найдены endpoint'ы")
+
+def send(cmd_name):
+    print("4. Отправка %s..." % cmd_name)
     dev.write(ep_out.bEndpointAddress,
-              b'\x1b' + cmd_name.encode('ascii') + b'\r', timeout=1000)
-    time.sleep(quiet_s)
+              b'\x1b' + cmd_name.encode('ascii') + b'\r', timeout=2000)
+    print("   отправлено, читаю ответ...")
     chunks = []
     deadline = time.time() + 2.0
     while time.time() < deadline:
@@ -42,10 +47,12 @@ def send(cmd_name, quiet_s=0.3):
             data = dev.read(ep_in.bEndpointAddress,
                             ep_in.wMaxPacketSize, timeout=300)
             chunks.append(bytes(data))
-            deadline = time.time() + 0.3   # после первой порции ждём ещё немного
+            deadline = time.time() + 0.3
         except usb.core.USBError:
-            break                          # таймаут — данных больше нет
-    return b''.join(chunks).decode('ascii', errors='replace').strip()
+            break
+    print("   ответ:", repr(b''.join(chunks).decode('ascii', errors='replace').strip()))
 
 for c in ('Rtp', 'Rsn', 'Rmbs'):
-    print(c, '->', repr(send(c)))
+    send(c)
+
+print("Готово.")
